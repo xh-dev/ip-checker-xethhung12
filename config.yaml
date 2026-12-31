@@ -1,0 +1,26 @@
+storage:
+  # Directory where downloaded IP/CIDR lists and metadata will be stored
+  dir: "./data/ip-lists"
+
+sources:
+  firehol_level1:
+    enabled: true
+    url: "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"
+    format: "cidr_netset"
+
+  ipsum:
+    enabled: true
+    # Use the main scored file so the tool can report the exact hit count per IP
+    url: "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt"
+    format: "ip_score_tsv"
+    min_score: 3
+
+  abuse-ip-db:
+    enabled: true
+    url: "https://api.abuseipdb.com/api/v2/blacklist"
+    format: "ip_plaintext"
+    api_key: "${ABUSEIPDB_API_KEY}"
+    params:
+      ipVersion: 4
+      confidenceMinimum: 100
+      plaintext: true
