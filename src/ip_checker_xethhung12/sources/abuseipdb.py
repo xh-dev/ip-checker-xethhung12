@@ -6,9 +6,9 @@ from typing import Any
 
 import requests
 
-from ip_checker_xethhung.config import SourceConfig
-from ip_checker_xethhung.metadata import atomic_write_text
-from ip_checker_xethhung.sources.base import (
+from ip_checker_xethhung12.config import SourceConfig
+from ip_checker_xethhung12.metadata import atomic_write_text
+from ip_checker_xethhung12.sources.base import (
     CheckMatch,
     IPAddress,
     MissingApiKeyError,

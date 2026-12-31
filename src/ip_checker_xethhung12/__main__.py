@@ -13,6 +13,6 @@ if os.getenv("DEV") is not None:
         os.environ.update(load_secrets(file_path=secrets_file, create_if_missing=False))
 
 import sys
-from ip_checker_xethhung._cmd import run
+from ip_checker_xethhung12._cmd import run
 if __name__ == "__main__":
     sys.exit(run.main())

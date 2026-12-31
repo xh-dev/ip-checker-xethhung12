@@ -24,3 +24,14 @@ sources:
       ipVersion: 4
       confidenceMinimum: 100
       plaintext: true
+
+ip2location:
+  enabled: true
+  # Download token from your https://lite.ip2location.com account
+  token: "${IP2LOCATION_TOKEN}"
+  url: "https://www.ip2location.com/download"
+  # File codes of the CSV editions; the IPV6 editions also cover IPv4
+  databases:
+    location: "DB11LITECSVIPV6"
+    proxy: "PX12LITECSVIPV6"
+    asn: "DBASNLITECSVIPV6"

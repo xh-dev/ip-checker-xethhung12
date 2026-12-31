@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ip_checker_xethhung.sources.base import CheckMatch
+from ip_checker_xethhung12.sources.base import CheckMatch
 
 
 def _status_tag(match: CheckMatch) -> str:

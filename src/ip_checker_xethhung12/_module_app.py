@@ -7,18 +7,23 @@ from pathlib import Path
 import sys
 from typing import TextIO
 
-from ip_checker_xethhung.config import (
+from ip_checker_xethhung12 import ip2location
+from ip_checker_xethhung12.config import (
     AppConfig,
     ConfigError,
     generate_sample_config,
     load_config,
 )
-from ip_checker_xethhung.metadata import load_metadata, update_source_metadata
-from ip_checker_xethhung.output import format_check_json, format_check_text
-from ip_checker_xethhung.registry import SourceRegistry, UnknownSourceFormatError
-from ip_checker_xethhung.server import ThreatCheckService, run_server
-from ip_checker_xethhung.sources import create_default_registry
-from ip_checker_xethhung.sources.base import (
+from ip_checker_xethhung12.metadata import load_metadata, update_source_metadata
+from ip_checker_xethhung12.output import format_check_json, format_check_text
+from ip_checker_xethhung12.registry import SourceRegistry, UnknownSourceFormatError
+from ip_checker_xethhung12.server import (
+    ThreatCheckService,
+    parse_single_ip_or_host_cidr,
+    run_server,
+)
+from ip_checker_xethhung12.sources import create_default_registry
+from ip_checker_xethhung12.sources.base import (
     CheckMatch,
     MissingApiKeyError,
     SourceFetchError,
@@ -35,18 +40,24 @@ def run_sync(
 ) -> int:
     out = stdout or sys.stdout
     err = stderr or sys.stderr
-    if from_source is not None:
+    ip2_kinds: tuple[str, ...] = ()
+    if from_source in ip2location.sync_targets():
+        ip2_kinds = ip2location.sync_targets()[from_source]
+        targets = []
+    elif from_source is not None:
         if from_source not in cfg.sources:
             print(f"Error: Unknown source '{from_source}'.", file=err)
             return 1
         targets = [cfg.sources[from_source]]
     elif sync_all:
         targets = [src for src in cfg.sources.values() if src.enabled]
+        if cfg.ip2location.enabled:
+            ip2_kinds = ip2location.KINDS
     else:
         print("Error: Specify either --all or --from <source>.", file=err)
         return 1
 
-    if not targets:
+    if not targets and not ip2_kinds:
         print("No enabled sources to sync.", file=out)
         return 0
 
@@ -69,6 +80,18 @@ def run_sync(
         except (SourceFetchError, UnknownSourceFormatError) as exc:
             print(f"[ERROR] {exc}", file=err)
             had_error = True
+
+    for name, outcome in ip2location.sync(cfg, ip2_kinds):
+        if isinstance(outcome, MissingApiKeyError) and from_source is None:
+            print(f"[WARN] Skipping '{name}': {outcome}", file=err)
+        elif isinstance(outcome, Exception):
+            print(f"[ERROR] {outcome}", file=err)
+            had_error = True
+        else:
+            print(
+                f"[OK] {name}: {outcome.entry_count} entries -> {outcome.file_path.as_posix()}",
+                file=out,
+            )
 
     return 1 if had_error else 0
 
@@ -113,6 +136,15 @@ def run_check(
     return 0
 
 
+def _read_ip_file(file_path: Path) -> list[str]:
+    raw_items: list[str] = []
+    for raw_line in file_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        token = raw_line.split("#", 1)[0].strip()
+        if token:
+            raw_items.append(token)
+    return raw_items
+
+
 def run_check_file(
     cfg: AppConfig,
     registry: SourceRegistry,
@@ -127,14 +159,7 @@ def run_check_file(
         print(f"Error: Input file not found: {file_path}", file=err)
         return 1
 
-    raw_items: list[str] = []
-    for raw_line in file_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        token = line.split("#", 1)[0].strip()
-        if token:
-            raw_items.append(token)
+    raw_items = _read_ip_file(file_path)
 
     service = ThreatCheckService(cfg, registry, read_only=True)
     try:
@@ -156,6 +181,41 @@ def run_check_file(
             out.write(
                 f"[{r['status']}] {r['input']} ({r['matched_count']} of {r['checked_count']} matched: {matched_label})\n"
             )
+    return 0
+
+
+def run_info(
+    cfg: AppConfig,
+    ip_str: str | None = None,
+    file_path: Path | None = None,
+    as_json: bool = False,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> int:
+    out = stdout or sys.stdout
+    err = stderr or sys.stderr
+    if file_path is not None and not file_path.is_file():
+        print(f"Error: Input file not found: {file_path}", file=err)
+        return 1
+    try:
+        if file_path is not None:
+            parsed_ips = [parse_single_ip_or_host_cidr(i) for i in _read_ip_file(file_path)]
+        else:
+            parsed_ips = [ip_address(ip_str.strip())]
+    except ValueError as exc:
+        print(f"Error: {exc}", file=err)
+        return 1
+    if not cfg.ip2location.enabled:
+        print("Error: ip2location is not enabled in the configuration.", file=err)
+        return 1
+
+    infos = [ip2location.lookup(cfg, ip) for ip in parsed_ips]
+    if not as_json:
+        out.write(ip2location.format_info_csv(infos))
+    elif file_path is not None:
+        out.write(ip2location.format_info_json({"results": infos}))
+    else:
+        out.write(ip2location.format_info_json(infos[0]))
     return 0
 
 
@@ -226,6 +286,15 @@ def start_app(
             cfg,
             registry,
             ip_str=args.ip,
+            as_json=args.json,
+            stdout=out,
+            stderr=err,
+        )
+    if args.command == "info":
+        return run_info(
+            cfg,
+            ip_str=args.ip,
+            file_path=Path(args.ip_file) if args.ip_file is not None else None,
             as_json=args.json,
             stdout=out,
             stderr=err,

@@ -6,7 +6,7 @@ from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 from typing import Any, Protocol
 
-from ip_checker_xethhung.config import SourceConfig
+from ip_checker_xethhung12.config import SourceConfig
 
 IPAddress = IPv4Address | IPv6Address
 

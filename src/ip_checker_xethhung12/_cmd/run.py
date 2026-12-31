@@ -4,12 +4,12 @@ import argparse
 from collections.abc import Sequence
 import sys
 
-import ip_checker_xethhung as project
+import ip_checker_xethhung12 as project
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="ip-checker-xethhung",
+        prog="ip-checker-xethhung12",
         description="Download threat-intelligence IP/CIDR lists and check IP addresses.",
     )
     parser.add_argument(
@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--from",
         dest="source_name",
         metavar="SOURCE",
-        help="Sync only the specified source key.",
+        help="Sync only the specified source key (or ip2location, ip2location-{location,proxy,asn}).",
     )
 
     check_parser = subparsers.add_parser(
@@ -57,6 +57,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Output results as JSON.",
+    )
+
+    info_parser = subparsers.add_parser(
+        "info",
+        help="Show IP2Location details (location, ASN, proxy) for an IP address.",
+    )
+    info_group = info_parser.add_mutually_exclusive_group(required=True)
+    info_group.add_argument("--ip", help="IPv4 or IPv6 address.")
+    info_group.add_argument(
+        "-f",
+        "--file",
+        dest="ip_file",
+        metavar="FILE",
+        help="Path to a file containing one IP or /32|/128 CIDR per line.",
+    )
+    info_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output detailed results as JSON instead of CSV.",
     )
 
     config_gen_parser = subparsers.add_parser(

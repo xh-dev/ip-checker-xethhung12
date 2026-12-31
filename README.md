@@ -1,23 +1,198 @@
+# ip_checker_xethhung12
 
-# ip_checker_xethhung
+Check IP addresses against locally synced threat-intelligence lists and
+IP2Location data, from the command line or a REST API.
 
-Threat-intelligence IP/CIDR list syncer, lookup CLI, and RESTful API server.
+| Data | Used by | Credential |
+|---|---|---|
+| [FireHOL level1](https://github.com/firehol/blocklist-ipsets) | `check` | none |
+| [IPsum](https://github.com/stamparm/ipsum) (score 3 or higher) | `check` | none |
+| [AbuseIPDB](https://www.abuseipdb.com/) blacklist | `check` | `ABUSEIPDB_API_KEY` |
+| [IP2Location LITE](https://lite.ip2location.com) location (DB11), proxy (PX12), ASN | `info` | `IP2LOCATION_TOKEN` |
 
-This project was generated in its own subfolder. Run the commands below from
-this project root, where `pyproject.toml` is located, rather than from the
-parent directory used to run the generator.
+Lookups are local: checked addresses are not sent to these providers.
 
-## Project structure
+## Contents
+
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Command line](#command-line)
+- [REST API](#rest-api)
+- [Docker](#docker)
+- [Development](#development)
+
+## Quick start
+
+Requires Python 3.11 or later. From the project root:
+
+```shell
+python -m venv .venv && source .venv/bin/activate
+pip install .
+
+export ABUSEIPDB_API_KEY=your-key        # optional
+export IP2LOCATION_TOKEN=your-token      # optional
+
+ip-checker-xethhung12 sync --all
+ip-checker-xethhung12 check --ip 8.8.8.8
+ip-checker-xethhung12 info --ip 8.8.8.8
+```
+
+## Configuration
+
+Commands read `./config.yaml`; use `--config <path>` (before the command) for
+another file. Generate a sample with:
+
+```shell
+ip-checker-xethhung12 config-gen
+ip-checker-xethhung12 config-gen --output ./my-config.yaml --force
+```
+
+| Key | Meaning |
+|---|---|
+| `storage.dir` | Where data is stored. Relative paths start from the current directory. |
+| `sources.<name>` | A threat list: `enabled`, `url`, `format`, and optionally `api_key`, `min_score`, `params`. |
+| `ip2location.enabled` | Turns IP2Location sync and lookup on or off. |
+| `ip2location.token` | Download token from your IP2Location LITE account. |
+| `ip2location.databases` | File codes for `location`, `proxy` and `asn`. Only CSV editions work; IPv6 editions also cover IPv4. |
+
+`${NAME}` in `api_key` and `token` is read from the environment, so secrets
+stay out of the file.
+
+## Command line
+
+### `sync`: download data
+
+```shell
+ip-checker-xethhung12 sync --all                      # everything enabled
+ip-checker-xethhung12 sync --from abuse-ip-db         # one source
+ip-checker-xethhung12 sync --from ip2location         # all three IP2Location databases
+ip-checker-xethhung12 sync --from ip2location-asn     # or -location, -proxy
+```
+
+`sync --all` skips sources whose key or token is unset, with a warning.
+IP2Location files are large and free downloads have a daily quota.
+
+### `check`: threat lists
+
+```shell
+ip-checker-xethhung12 check --ip 151.243.11.104
+# [FLAGGED] 151.243.11.104 (2 of 3 matched: firehol_level1, ipsum)
+
+ip-checker-xethhung12 check --ip 151.243.11.104 --json   # per-source details
+ip-checker-xethhung12 check -f ips.txt                   # batch summary
+ip-checker-xethhung12 check -f ips.txt --json
+```
+
+- A flagged address does not change the exit code; read the output.
+- Sources that have not been synced are not counted, so `0 of 0 matched` means
+  nothing was checked.
+- FireHOL level1 includes private and reserved ranges, so addresses such as
+  `192.168.x.x` can be flagged.
+- IP2Location proxy data is not part of this verdict.
+
+### `info`: location, ASN and proxy
+
+```shell
+ip-checker-xethhung12 info --ip 8.8.8.8                  # CSV: header + one line
+ip-checker-xethhung12 info --ip 8.8.8.8 --json           # detailed JSON
+ip-checker-xethhung12 info -f ips.txt > info.csv         # header + one line per IP
+ip-checker-xethhung12 info -f ips.txt --json
+```
+
+`location_status` and `asn_status` are `FOUND`, `NOT_FOUND`, `UNSYNCED`,
+`UNSUPPORTED` (IPv6 address with an IPv4 database) or `ERROR`. `is_proxy` is
+`yes` or `no`, or one of those statuses when unknown.
+
+### Input files
+
+`-f` takes one IP address or `/32` (IPv4) / `/128` (IPv6) entry per line.
+Blank lines and `#` comments are ignored. One invalid line stops the run.
+
+To build a list from an access log whose lines start with the client IP:
+
+```shell
+python scripts/extract_ips.py access.log > ips.txt
+```
+
+## REST API
+
+```shell
+export API_READ_TOKEN=$(openssl rand -hex 32)
+export API_UPDATE_TOKEN=$(openssl rand -hex 32)
+ip-checker-xethhung12 server --host 127.0.0.1 --port 8000
+ip-checker-xethhung12 server --read-only                 # disable sync endpoints
+```
+
+### Authentication
+
+Send `Authorization: Bearer <token>`.
+
+| Endpoints | Token (environment variable) |
+|---|---|
+| `/api/v1/sync/...` | `API_UPDATE_TOKEN` |
+| all others | `API_READ_TOKEN` |
+
+A missing or wrong token returns `404`, and the reason is logged to the
+server's stderr. If a variable is unset, its endpoints always return `404`.
+The server speaks plain HTTP, so put it behind a TLS proxy before exposing it
+to a network.
+
+### Endpoints
+
+| Method and path | Description |
+|---|---|
+| `POST /api/v1/sync/all` | Sync everything enabled. |
+| `POST /api/v1/sync/ip2location` | Sync the IP2Location databases (also `ip2location-location`, `-proxy`, `-asn`). |
+| `GET /api/v1/check/{ip}` | Threat-list result for one address. |
+| `POST /api/v1/check` | Batch check: a JSON array of IP or `/32`, `/128` strings, or `{"ips": [...]}`. |
+| `GET /api/v1/info/{ip}` | IP2Location details for one address. |
+
+With `--read-only`, sync requests with a valid update token return `403`.
+
+```shell
+curl -H "Authorization: Bearer $API_UPDATE_TOKEN" -X POST http://127.0.0.1:8000/api/v1/sync/all
+curl -H "Authorization: Bearer $API_READ_TOKEN" http://127.0.0.1:8000/api/v1/check/8.8.8.8
+curl -H "Authorization: Bearer $API_READ_TOKEN" http://127.0.0.1:8000/api/v1/info/8.8.8.8
+curl -H "Authorization: Bearer $API_READ_TOKEN" -d '["8.8.8.8", "1.1.1.1"]' http://127.0.0.1:8000/api/v1/check
+```
+
+## Docker
+
+The image runs the server. Set the variables above, then:
+
+```shell
+docker build -t ip-checker-xethhung12 .
+docker run -d --name ip-checker -p 127.0.0.1:8000:8000 \
+  -e ABUSEIPDB_API_KEY -e IP2LOCATION_TOKEN \
+  -e API_READ_TOKEN -e API_UPDATE_TOKEN \
+  -v ip-checker-data:/app/data ip-checker-xethhung12
+```
+
+- The image ships without data. Call `POST /api/v1/sync/all` once, and again
+  whenever you want updates; nothing syncs on a schedule.
+- If you use `sudo`, add
+  `--preserve-env=ABUSEIPDB_API_KEY,IP2LOCATION_TOKEN,API_READ_TOKEN,API_UPDATE_TOKEN`
+  to `sudo docker run`, or the variables are not passed on.
+- To disable sync, append `server --host 0.0.0.0 --read-only` to `docker run`.
+- `config.yaml` is copied into the image. To override it, add
+  `-v "$PWD/config.yaml:/app/config.yaml:ro"`.
+
+## Attribution
+
+This product uses IP2Location LITE data from https://lite.ip2location.com.
+The other data sources have their own terms; check them before redistributing
+results.
+
+## Development
+
+### Project structure
 
 ```text
 .
-├── .gitignore
-├── LICENSE
-├── README.md
-├── design.md
+├── Dockerfile
 ├── config.yaml
 ├── pyproject.toml
-├── requirements.txt
+├── requirements.txt          # runtime dependencies (source of truth)
 ├── dev-requirements.txt
 ├── install-dependencies.sh
 ├── build.sh
@@ -25,50 +200,22 @@ parent directory used to run the generator.
 ├── scripts/
 │   ├── extract_ips.py
 │   └── sync-requirements.py
-├── tests/
-│   ├── fixtures/
-│   ├── test_cli.py
-│   ├── test_config.py
-│   ├── test_metadata.py
-│   ├── test_server.py
-│   └── test_sources.py
-└── src/
-    └── ip_checker_xethhung/
-        ├── __init__.py
-        ├── __main__.py
-        ├── _module_app.py
-        ├── config.py
-        ├── metadata.py
-        ├── output.py
-        ├── registry.py
-        ├── server.py
-        ├── _cmd/
-        │   └── run.py
-        └── sources/
-            ├── __init__.py
-            ├── base.py
-            ├── firehol.py
-            ├── ipsum.py
-            └── abuseipdb.py
+└── src/ip_checker_xethhung12/
+    ├── __init__.py
+    ├── __main__.py           # python -m entry point
+    ├── _cmd/run.py           # command-line parser
+    ├── _module_app.py        # CLI commands
+    ├── server.py             # REST API
+    ├── auth.py               # API tokens
+    ├── config.py
+    ├── ip2location.py
+    ├── metadata.py
+    ├── output.py
+    ├── registry.py
+    └── sources/              # one module per threat-list format
 ```
 
-- `pyproject.toml` defines package metadata, runtime dependencies, and the
-  `ip-checker-xethhung` installed command. `requirements.txt` is the source
-  of truth for runtime dependencies; `scripts/sync-requirements.py` copies them into
-  `project.dependencies` before builds.
-- `dev-requirements.txt` lists development tools. `install-dependencies.sh`
-  installs both requirements files.
-- `build.sh` builds distributions; `build-and-deploy.sh` builds and uploads
-  them. `LICENSE`, `.gitignore`, and this `README.md` provide the initial
-  license, ignore rules, and project documentation.
-- `_module_app.py` contains the starter `start_app()` function, which is
-  exported by `__init__.py`. `_cmd/run.py` calls it and is the installed
-  command's entry point.
-- `__main__.py` supports `python -m ip_checker_xethhung` and calls the same
-  command entry point. Its optional development secrets loading is described
-  below.
-
-## Development and release call routes
+### Development and release call routes
 
 ![Development and production calling routes](https://puml.webutils.space/svg/VLHDSvim5BphLxonB-qXT0YsO_kG2M3ezD1Efkd7eUam2WXR3KWQIIJDTFBVAmbXupYjJvYtks-r2rmfZQNksWOrfDQWEKYwtMceg2IbffmXTK-Pm1AtS8VB-wta7QjItd09qtoPntawGgWThlWZPLkeSQF8Q5AH6dUDpZdJdt1Bu0OpTKCahL_7-0LXThwAaX4abf8_-k5YTZ5RdWo_x6XvpuXI40RpqH2Ncik4ouf8pu-YMJW_WVnlkuq4isr3u0y2I4xYS3yx6Qz9ayqy2ytTpprKCY8XNABdaN2dI8dLlsJ3V9wlNigkPd6KBCtTKyFFo9q4DkI1D5mGwVzFhYMlEjUgtIWdW1LyDHVeSB39UsByOKqgk7xIEuCKalyouuapDnYT54MBAIkAG3pTiez6rd3DYehSTLiWJCidf-udqqsInNas5jXatq0HtObRfcG90kiTO5O15zOVRep8Gs30JiQSvCPYOPhb-S9bV71IjjKxsJ7dn9fwyzPnKjwsLd2QRRBLyUwYe8ngRzwz00KM0iXlmQLsvCnTlifjtP4iuPZkryP2x6dFQ4_xO85DOs8jUr-tx54Qbc_XUtzjWahpDBj0--hWxCVqVBw8ikJdsUKGvzhdNDC-TT4tTTOYswQbX8iuciMMCYYlmMG4zAKDv2M3_PhWyX3t6cWDjYcgR5a3-CZJaBDR4FG5e67haPK3qZzJWIeb5Lhr3mmQvePqaKPnjh4atyI8SmWS-U4HmHQmzbsQSzOTwxzZLuHLzZlt5m00)
 
@@ -126,11 +273,11 @@ the package and calls that export. Both routes run the same command and
 application code. The module route also works after installation; it is not
 restricted to development.
 
-### Source development and debugging
+#### Source development and debugging
 
 Install the development tools and dependencies with
 `./install-dependencies.sh`. In a debugger, run
-`src/ip_checker_xethhung/__main__.py` as a Python file, set the working
+`src/ip_checker_xethhung12/__main__.py` as a Python file, set the working
 directory to the project root, and set `DEV=1` in the debug configuration.
 The `DEV` block adds the `src` directory to `sys.path`, allowing imports from
 the source tree, and loads `env.sec` if present (see below). `DEV` is enabled
@@ -140,7 +287,7 @@ Python debugger switch.
 Alternatively, make the source package discoverable before starting Python:
 
 ```shell
-DEV=1 PYTHONPATH=src python -m ip_checker_xethhung
+DEV=1 PYTHONPATH=src python -m ip_checker_xethhung12
 ```
 
 An editable installation (`python -m pip install -e .`) also makes the source
@@ -151,32 +298,32 @@ secrets loading occurs after `__init__.py` and `_module_app.py` have been
 imported. Avoid reading secrets at their import time; read them inside
 `start_app()` or later instead.
 
-### Build and release
+#### Build and release
 
 `./build.sh` first runs `scripts/sync-requirements.py`, then clears `dist/` and builds
 distributions, including a wheel. `./build-and-deploy.sh` calls `build.sh`,
 so it uses the same sync step. A sync or build failure stops the scripts
 before building or uploading, respectively.
 Install the resulting wheel with `python -m pip install <wheel-file>`; the
-installer creates `ip-checker-xethhung` from this configuration:
+installer creates `ip-checker-xethhung12` from this configuration:
 
 ```toml
 [project.scripts]
-ip-checker-xethhung = "ip_checker_xethhung._cmd.run:main"
+ip-checker-xethhung12 = "ip_checker_xethhung12._cmd.run:main"
 ```
 
 The wheel is an installation archive, not a command that runs by itself. The
 installed command invokes `_cmd.run.main` directly and does not execute
 `__main__.py`, so it neither changes `sys.path` nor loads `env.sec`, even if
 `DEV` is set. Supply release configuration through the environment or your
-own configuration mechanism. Running `python -m ip_checker_xethhung` after
+own configuration mechanism. Running `python -m ip_checker_xethhung12` after
 installation still uses `__main__.py` and its `DEV` behavior.
 
 `./build-and-deploy.sh` builds and uploads the distributions with Twine.
 Review the package metadata, version, license, dependencies, and publication
 target before uploading.
 
-### Runtime dependency synchronization
+#### Runtime dependency synchronization
 
 Edit `requirements.txt`, not `project.dependencies` in `pyproject.toml`.
 Each build replaces that dependency array, preserving the remaining TOML
@@ -199,7 +346,7 @@ sync without changing `pyproject.toml`. Install development dependencies
 first: the sync script uses `packaging` for validation and `tomlkit` to
 preserve TOML formatting.
 
-### Customizing the starter
+#### Customizing the starter
 
 - Replace or extend `start_app()` in `_module_app.py` with application logic.
   Update its export in `__init__.py` and the call in `_cmd/run.py` if you
@@ -214,73 +361,8 @@ preserve TOML formatting.
   updates `pyproject.toml` so wheel installation installs them.
   Put development-only tools in `dev-requirements.txt`.
 
-## Execution
-
-Run through python interpreter:
-```shell
-python -m ip_checker_xethhung --help
-```
-
-Run through python project script:
-```shell
-ip-checker-xethhung --help
-```
-
-### CLI Commands
-
-All commands accept `--config <path>` (defaults to `./config.yaml`).
-
-#### `config-gen` — Generate sample configuration
-```shell
-ip-checker-xethhung config-gen
-ip-checker-xethhung config-gen --output ./my-config.yaml --force
-```
-
-#### `sync` — Download threat lists
-```shell
-# Sync all enabled sources (skips API-key sources with a warning if key is unset)
-ip-checker-xethhung sync --all
-
-# Sync a single named source
-ip-checker-xethhung sync --from abuse-ip-db
-```
-
-#### `check` — Check single IP or batch file
-```shell
-# Check a single IP
-ip-checker-xethhung check --ip 151.243.11.104
-# Output: [FLAGGED] 151.243.11.104 (2 of 3 matched: firehol_level1, ipsum)
-
-# Check a single IP with full per-source JSON details
-ip-checker-xethhung check --ip 151.243.11.104 --json
-
-# Check a file of IPs or /32|/128 host CIDRs (one per line)
-ip-checker-xethhung check -f ips.txt
-ip-checker-xethhung check -f ips.txt --json
-```
-
-#### `server` — RESTful HTTP API server
-```shell
-ip-checker-xethhung server --host 127.0.0.1 --port 8000
-
-# Disable /api/v1/sync endpoints
-ip-checker-xethhung server --read-only
-```
-
-Endpoints:
-- `POST /api/v1/sync/all` — Sync all enabled sources (returns `403` when `--read-only` is set).
-- `GET /api/v1/check/{ip}` — Check a single IPv4/IPv6 address and return JSON details.
-- `POST /api/v1/check` — Check a JSON array of IP or `/32`|`/128` CIDR strings (or `{"ips": [...]}`).
-
-#### Helper script: `scripts/extract_ips.py`
-Extract distinct client IPs from access logs for batch checking:
-```shell
-python scripts/extract_ips.py access.log > ips.txt
-ip-checker-xethhung check -f ips.txt
-```
-
 ### Environment secrets
-When running `python -m ip_checker_xethhung` with `DEV` set, the application
+When running `python -m ip_checker_xethhung12` with `DEV` set, the application
 loads key-value pairs from `env.sec` in the current working directory into
 the process environment if the file exists, replacing existing values with
 the same names. The file must be encrypted using
@@ -290,7 +372,7 @@ The encryption key is resolved through the default OS keyring, or the
 
 ```shell
 py-secrets-xethhung12 -f env.sec set MY_SETTING my-value
-DEV=1 python -m ip_checker_xethhung
+DEV=1 python -m ip_checker_xethhung12
 ```
 
 Without `DEV`, or when `env.sec` is absent, no secrets are loaded. The
@@ -298,13 +380,13 @@ installed project script does not use this module entry point and does not
 load `env.sec`. The secrets package is a development dependency, not a
 runtime dependency.
 
-## Development
+### Requirements and tools
 The project requires `python` (3+ version) installed and `pip` ready for use on adding manage dependencies
 
-#### Tools
+#### Tool list
 |Name|Platform|Type|Description|
 |---|---|---|---|
-|install-dependencies.sh|shell|script| The scripts for installing depencies required|
+|install-dependencies.sh|shell|script| The scripts for installing dependencies required|
 |build.sh|shell|script| The scripts for build the package|
 |scripts/sync-requirements.py|Python|script| Sync runtime dependencies into pyproject.toml before builds|
 |build-and-deploy.sh|shell|script| The scripts for build and deploy the package|
@@ -312,7 +394,6 @@ The project requires `python` (3+ version) installed and `pip` ready for use on 
 * install-dependencies.sh
 The script will install dependencies listed in `dev-requirements.txt` and `requirements.txt`. The first requirement file contains the dependencies for development like build and deploy tools. The second requirement file defined all required dependencies for the making the package works (**actual dependencies**).
 
-## Useful Scripts
 ### Project Versioning
 For version update in `pyproject.toml`.
 This project use package [`xh-py-project-versioning`](https://github.com/xh-dev/xh-py-project-versioning) to manipulate the project version.
@@ -334,6 +415,6 @@ Base on current version, update the minor number directly
 `python -m xh_py_project_versioning --minor -d` \
 In case current version is `0.0.1`, the updated version will be `0.1.0` 
 
-Base on current version, update the minor number directly
-`python -m xh_py_project_versioning --minor -d` \
-In case current version is `0.0.1`, the updated version will be `1.0.0` 
+Base on current version, update the major number directly
+`python -m xh_py_project_versioning --major -d` \
+In case current version is `0.0.1`, the updated version will be `1.0.0`

@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!config.yaml
+!src
+**/__pycache__
+

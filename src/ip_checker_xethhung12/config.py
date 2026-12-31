@@ -42,6 +42,17 @@ sources:
       ipVersion: 4
       confidenceMinimum: 100
       plaintext: true
+
+ip2location:
+  enabled: true
+  # Download token from your https://lite.ip2location.com account
+  token: "${IP2LOCATION_TOKEN}"
+  url: "https://www.ip2location.com/download"
+  # File codes of the CSV editions; the IPV6 editions also cover IPv4
+  databases:
+    location: "DB11LITECSVIPV6"
+    proxy: "PX12LITECSVIPV6"
+    asn: "DBASNLITECSVIPV6"
 """
 
 
@@ -66,10 +77,29 @@ class SourceConfig:
     params: dict[str, Any] = field(default_factory=dict)
 
 
+DEFAULT_IP2LOCATION_URL = "https://www.ip2location.com/download"
+DEFAULT_IP2LOCATION_DATABASES = {
+    "location": "DB11LITECSVIPV6",
+    "proxy": "PX12LITECSVIPV6",
+    "asn": "DBASNLITECSVIPV6",
+}
+
+
+@dataclass(frozen=True)
+class Ip2LocationConfig:
+    enabled: bool = False
+    token: str | None = None
+    url: str = DEFAULT_IP2LOCATION_URL
+    databases: dict[str, str] = field(
+        default_factory=lambda: dict(DEFAULT_IP2LOCATION_DATABASES)
+    )
+
+
 @dataclass(frozen=True)
 class AppConfig:
     storage_dir: Path
     sources: dict[str, SourceConfig]
+    ip2location: Ip2LocationConfig = field(default_factory=Ip2LocationConfig)
 
 
 def expand_env_vars(value: Any) -> str | None:
@@ -87,6 +117,32 @@ def expand_env_vars(value: Any) -> str | None:
     return _ENV_VAR_PATTERN.sub(
         lambda m: os.environ.get(m.group(1), ""),
         text,
+    )
+
+
+def _load_ip2location(raw: Any) -> Ip2LocationConfig:
+    if raw is None:
+        return Ip2LocationConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("'ip2location' configuration must be a mapping")
+
+    databases = raw.get("databases") or {}
+    if not isinstance(databases, dict):
+        raise ConfigError("'ip2location.databases' must be a mapping")
+    for kind, code in databases.items():
+        if kind not in DEFAULT_IP2LOCATION_DATABASES:
+            raise ConfigError(f"Unknown ip2location database '{kind}'")
+        if not re.fullmatch(r"[A-Za-z0-9]+", str(code)):
+            raise ConfigError(f"Invalid ip2location file code for '{kind}': {code}")
+
+    return Ip2LocationConfig(
+        enabled=bool(raw.get("enabled", True)),
+        token=expand_env_vars(raw.get("token")),
+        url=str(raw.get("url") or DEFAULT_IP2LOCATION_URL),
+        databases={
+            **DEFAULT_IP2LOCATION_DATABASES,
+            **{kind: str(code) for kind, code in databases.items()},
+        },
     )
 
 
@@ -146,4 +202,8 @@ def load_config(config_path: Path) -> AppConfig:
             params=dict(params_raw),
         )
 
-    return AppConfig(storage_dir=storage_dir, sources=sources)
+    return AppConfig(
+        storage_dir=storage_dir,
+        sources=sources,
+        ip2location=_load_ip2location(raw.get("ip2location")),
+    )

@@ -10,14 +10,22 @@ import threading
 from typing import Any, TextIO
 from urllib.parse import unquote
 
-from ip_checker_xethhung.config import AppConfig
-from ip_checker_xethhung.metadata import load_metadata, update_source_metadata
-from ip_checker_xethhung.registry import SourceRegistry, UnknownSourceFormatError
-from ip_checker_xethhung.sources.base import (
+from ip_checker_xethhung12 import ip2location
+from ip_checker_xethhung12.auth import (
+    READ_TOKEN_ENV,
+    UPDATE_TOKEN_ENV,
+    auth_error,
+    load_token,
+)
+from ip_checker_xethhung12.config import AppConfig
+from ip_checker_xethhung12.metadata import load_metadata, update_source_metadata
+from ip_checker_xethhung12.registry import SourceRegistry, UnknownSourceFormatError
+from ip_checker_xethhung12.sources.base import (
     CheckMatch,
     IPAddress,
     MissingApiKeyError,
     SourceFetchError,
+    utc_now_iso,
 )
 
 
@@ -281,6 +289,49 @@ class ThreatCheckService:
                     }
                 )
 
+        if self.cfg.ip2location.enabled:
+            ip2_results, ip2_error = self._sync_ip2location()
+            results.extend(ip2_results)
+            had_error = had_error or ip2_error
+
+        return self._sync_response(had_error, results)
+
+    def sync_ip2location(
+        self, kinds: tuple[str, ...] = ip2location.KINDS
+    ) -> tuple[int, dict[str, Any]]:
+        results, had_error = self._sync_ip2location(kinds)
+        # An explicit request that could not run for lack of a token is not a success.
+        if any(r["status"] == "skipped" for r in results):
+            return HTTPStatus.BAD_REQUEST, {"status": "error", "sources": results}
+        return self._sync_response(had_error, results)
+
+    def _sync_ip2location(
+        self, kinds: tuple[str, ...] = ip2location.KINDS
+    ) -> tuple[list[dict[str, Any]], bool]:
+        results: list[dict[str, Any]] = []
+        had_error = False
+        for name, outcome in ip2location.sync(self.cfg, kinds):
+            if isinstance(outcome, MissingApiKeyError):
+                results.append({"source": name, "status": "skipped", "reason": str(outcome)})
+            elif isinstance(outcome, Exception):
+                had_error = True
+                results.append({"source": name, "status": "error", "error": str(outcome)})
+            else:
+                results.append(
+                    {
+                        "source": name,
+                        "status": "synced",
+                        "entry_count": outcome.entry_count,
+                        "http_status": outcome.http_status,
+                        "last_synced_at": outcome.synced_at,
+                    }
+                )
+        return results, had_error
+
+    @staticmethod
+    def _sync_response(
+        had_error: bool, results: list[dict[str, Any]]
+    ) -> tuple[int, dict[str, Any]]:
         status_code = HTTPStatus.BAD_GATEWAY if had_error else HTTPStatus.OK
         return status_code, {"status": "error" if had_error else "ok", "sources": results}
 
@@ -289,9 +340,11 @@ def create_http_server(
     host: str,
     port: int,
     service: ThreatCheckService,
+    read_token: str | None = None,
+    update_token: str | None = None,
 ) -> ThreadingHTTPServer:
     class RequestHandler(BaseHTTPRequestHandler):
-        server_version = "ip-checker-xethhung/1.0"
+        server_version = "ip-checker-xethhung12/1.0"
 
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -303,6 +356,39 @@ def create_http_server(
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _discard_body(self) -> None:
+            # Closing with unread data can reset the connection before the reply arrives.
+            try:
+                remaining = min(int(self.headers.get("Content-Length") or 0), 1 << 20)
+            except ValueError:
+                return
+            if remaining > 0:
+                self.connection.settimeout(5)
+                try:
+                    self.rfile.read(remaining)
+                except OSError:
+                    pass
+
+        def _authorized(self, path: str) -> bool:
+            """Check the token for this path; on failure log why and reply 404."""
+            if path == "/api/v1/sync" or path.startswith("/api/v1/sync/"):
+                expected, env_name = update_token, UPDATE_TOKEN_ENV
+            else:
+                expected, env_name = read_token, READ_TOKEN_ENV
+            reason = auth_error(self.headers.get("Authorization"), expected, env_name)
+            if reason is None:
+                return True
+            # repr() keeps control characters in the path from forging log lines.
+            print(
+                f"{utc_now_iso()} [AUTH] {self.client_address[0]} "
+                f"{self.command!r} {path!r} rejected: {reason}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._discard_body()
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            return False
 
         def _read_json_body(self) -> Any:
             raw_len = self.headers.get("Content-Length")
@@ -322,8 +408,13 @@ def create_http_server(
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
-            prefix = "/api/v1/check/"
-            if path.startswith(prefix):
+            if not self._authorized(path):
+                return
+            prefix = next(
+                (p for p in ("/api/v1/check/", "/api/v1/info/") if path.startswith(p)),
+                None,
+            )
+            if prefix:
                 raw_ip = unquote(path[len(prefix) :]).strip()
                 if not raw_ip or "/" in raw_ip:
                     self._send_json(
@@ -339,13 +430,20 @@ def create_http_server(
                         {"error": f"Invalid IP address '{raw_ip}'"},
                     )
                     return
-                self._send_json(HTTPStatus.OK, service.check_ip(parsed_ip))
+                if prefix == "/api/v1/check/":
+                    self._send_json(HTTPStatus.OK, service.check_ip(parsed_ip))
+                elif service.cfg.ip2location.enabled:
+                    self._send_json(HTTPStatus.OK, ip2location.lookup(service.cfg, parsed_ip))
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "ip2location is not enabled"})
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
+            if not self._authorized(path):
+                return
             if path == "/api/v1/sync" or path.startswith("/api/v1/sync/"):
                 if service.read_only:
                     self._send_json(
@@ -355,6 +453,13 @@ def create_http_server(
                     return
                 if path == "/api/v1/sync/all":
                     status_code, payload = service.sync_all()
+                    self._send_json(status_code, payload)
+                    return
+                target = path.removeprefix("/api/v1/sync/")
+                if service.cfg.ip2location.enabled and target in ip2location.sync_targets():
+                    status_code, payload = service.sync_ip2location(
+                        ip2location.sync_targets()[target]
+                    )
                     self._send_json(status_code, payload)
                     return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
@@ -407,7 +512,18 @@ def run_server(
 ) -> int:
     out = stdout or sys.stdout
     service = ThreatCheckService(cfg, registry, read_only=read_only)
-    httpd = create_http_server(host, port, service)
+    read_token = load_token(READ_TOKEN_ENV)
+    update_token = load_token(UPDATE_TOKEN_ENV)
+    for env_name, token in ((READ_TOKEN_ENV, read_token), (UPDATE_TOKEN_ENV, update_token)):
+        if token is None:
+            print(
+                f"[WARN] {env_name} is not set; the endpoints it protects will return 404.",
+                file=sys.stderr,
+                flush=True,
+            )
+    httpd = create_http_server(
+        host, port, service, read_token=read_token, update_token=update_token
+    )
     mode_label = "read-only" if read_only else "read-write"
     print(
         f"Listening on http://{host}:{httpd.server_port} ({mode_label})",

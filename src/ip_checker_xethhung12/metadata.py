@@ -7,7 +7,7 @@ import tempfile
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from ip_checker_xethhung.sources.base import SyncResult
+    from ip_checker_xethhung12.sources.base import SyncResult
 
 METADATA_FILENAME = "metadata.json"
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ip_checker_xethhung.sources.base import ThreatSource
+from ip_checker_xethhung12.sources.base import ThreatSource
 
 
 class UnknownSourceFormatError(Exception):
