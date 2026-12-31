@@ -156,6 +156,12 @@ curl -H "Authorization: Bearer $API_READ_TOKEN" http://127.0.0.1:8000/api/v1/inf
 curl -H "Authorization: Bearer $API_READ_TOKEN" -d '["8.8.8.8", "1.1.1.1"]' http://127.0.0.1:8000/api/v1/check
 ```
 
+### Postman
+
+Import `postman_collection.json`, then set `api_read_token` and
+`api_update_token` (and `base_url` if the server is not on
+`http://127.0.0.1:8000`).
+
 ## Docker
 
 The image runs the server. Set the variables above, then:

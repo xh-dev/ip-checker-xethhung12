@@ -1,0 +1,351 @@
+openapi: 3.0.3
+info:
+  title: ip-checker-xethhung12 API
+  version: 0.0.1
+  description: |
+    Check IP addresses against locally synced threat lists and IP2Location data.
+
+    Send `Authorization: Bearer <token>`. Sync endpoints need `API_UPDATE_TOKEN`;
+    all others need `API_READ_TOKEN`. A missing or wrong token, or a token that is
+    not configured on the server, returns `404`.
+  license:
+    name: GPL-3.0-only
+servers:
+  - url: http://127.0.0.1:8000
+security:
+  - readToken: []
+tags:
+  - name: Check
+  - name: Info
+  - name: Sync
+
+paths:
+  /api/v1/check/{ip}:
+    get:
+      tags: [Check]
+      summary: Check one IP address against the threat lists
+      operationId: checkIp
+      parameters:
+        - $ref: "#/components/parameters/Ip"
+      responses:
+        "200":
+          description: Check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/check:
+    post:
+      tags: [Check]
+      summary: Check several addresses
+      description: One invalid entry rejects the whole request.
+      operationId: checkBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/IpList"
+                - type: object
+                  required: [ips]
+                  properties:
+                    ips:
+                      $ref: "#/components/schemas/IpList"
+            examples:
+              array:
+                value: ["8.8.8.8", "1.1.1.1/32"]
+              object:
+                value: { ips: ["8.8.8.8", "2001:4860:4860::8888"] }
+      responses:
+        "200":
+          description: One result per entry, in request order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/CheckResult"
+                        - type: object
+                          required: [input]
+                          properties:
+                            input:
+                              type: string
+                              description: The entry as sent
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/info/{ip}:
+    get:
+      tags: [Info]
+      summary: IP2Location location, ASN and proxy details
+      operationId: ipInfo
+      parameters:
+        - $ref: "#/components/parameters/Ip"
+      responses:
+        "200":
+          description: IP2Location details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IpInfo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: Authentication failed, or IP2Location is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/sync/all:
+    post:
+      tags: [Sync]
+      summary: Sync all enabled sources
+      description: Sources without a key or token are reported as `skipped`.
+      operationId: syncAll
+      security:
+        - updateToken: []
+      responses:
+        "200":
+          $ref: "#/components/responses/SyncOk"
+        "403":
+          $ref: "#/components/responses/ReadOnly"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          $ref: "#/components/responses/SyncFailed"
+
+  /api/v1/sync/{target}:
+    post:
+      tags: [Sync]
+      summary: Sync IP2Location databases
+      operationId: syncIp2Location
+      security:
+        - updateToken: []
+      parameters:
+        - name: target
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - ip2location
+              - ip2location-location
+              - ip2location-proxy
+              - ip2location-asn
+      responses:
+        "200":
+          $ref: "#/components/responses/SyncOk"
+        "400":
+          description: The IP2Location download token is not set on the server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResult"
+        "403":
+          $ref: "#/components/responses/ReadOnly"
+        "404":
+          description: Authentication failed, unknown target, or IP2Location is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SyncFailed"
+
+components:
+  securitySchemes:
+    readToken:
+      type: http
+      scheme: bearer
+      description: Value of API_READ_TOKEN
+    updateToken:
+      type: http
+      scheme: bearer
+      description: Value of API_UPDATE_TOKEN
+
+  parameters:
+    Ip:
+      name: ip
+      in: path
+      required: true
+      description: IPv4 or IPv6 address
+      schema:
+        type: string
+      example: 8.8.8.8
+
+  responses:
+    BadRequest:
+      description: Invalid address or payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Authentication failed or unknown path
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example: { error: Not found }
+    ReadOnly:
+      description: The server is in read-only mode
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SyncOk:
+      description: Sync finished
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SyncResult"
+    SyncFailed:
+      description: At least one download failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SyncResult"
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    IpList:
+      type: array
+      description: IP addresses, or /32 (IPv4) and /128 (IPv6) entries
+      items:
+        type: string
+
+    CheckResult:
+      type: object
+      required: [ip, status, matched_count, checked_count, matched_sources, details]
+      properties:
+        ip:
+          type: string
+        status:
+          type: string
+          enum: [FLAGGED, CLEAN]
+        matched_count:
+          type: integer
+        checked_count:
+          type: integer
+          description: Synced sources consulted. 0 means nothing was checked.
+        matched_sources:
+          type: array
+          items:
+            type: string
+        details:
+          type: array
+          items:
+            type: object
+            required: [source, matched, status, file, last_synced_at, info]
+            properties:
+              source:
+                type: string
+              matched:
+                type: boolean
+              status:
+                type: string
+                enum: [MATCH, CLEAN, UNSYNCED]
+              file:
+                type: string
+                nullable: true
+              last_synced_at:
+                type: string
+                format: date-time
+                nullable: true
+              info:
+                type: object
+                description: Source-specific, e.g. matched_cidr or hit_score
+                additionalProperties: true
+
+    IpInfo:
+      type: object
+      required: [ip, location, proxy, asn, attribution]
+      properties:
+        ip:
+          type: string
+        location:
+          $ref: "#/components/schemas/InfoSection"
+        proxy:
+          $ref: "#/components/schemas/InfoSection"
+        asn:
+          $ref: "#/components/schemas/InfoSection"
+        attribution:
+          type: string
+
+    InfoSection:
+      type: object
+      required: [status, database, last_synced_at, data]
+      properties:
+        status:
+          type: string
+          enum: [FOUND, NOT_FOUND, UNSYNCED, UNSUPPORTED, ERROR]
+        database:
+          type: string
+          example: DB11LITECSVIPV6
+        last_synced_at:
+          type: string
+          format: date-time
+          nullable: true
+        data:
+          type: object
+          nullable: true
+          description: |
+            Present only when FOUND. location: country_code, country_name,
+            region_name, city_name, latitude, longitude, zip_code, time_zone.
+            asn: cidr, asn, as. proxy: proxy_type, country and city fields, isp,
+            domain, usage_type, asn, as, last_seen, threat, provider, fraud_score.
+          additionalProperties:
+            type: string
+            nullable: true
+
+    SyncResult:
+      type: object
+      required: [status, sources]
+      properties:
+        status:
+          type: string
+          enum: [ok, error]
+        sources:
+          type: array
+          items:
+            type: object
+            required: [source, status]
+            properties:
+              source:
+                type: string
+              status:
+                type: string
+                enum: [synced, skipped, error]
+              entry_count:
+                type: integer
+              http_status:
+                type: integer
+              last_synced_at:
+                type: string
+                format: date-time
+              reason:
+                type: string
+                description: Why the source was skipped
+              error:
+                type: string
+

@@ -1,0 +1,277 @@
+{
+  "info": {
+    "name": "ip-checker-xethhung12",
+    "description": "Set api_read_token and api_update_token to the server's API_READ_TOKEN and API_UPDATE_TOKEN. Put them in an environment or the variable's current value so they are not exported with the collection. A missing or wrong token returns 404. Sync downloads large files and IP2Location limits daily downloads.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{api_read_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "api_read_token",
+      "value": ""
+    },
+    {
+      "key": "api_update_token",
+      "value": ""
+    },
+    {
+      "key": "ip",
+      "value": "8.8.8.8"
+    }
+  ],
+  "item": [
+    {
+      "name": "Check",
+      "item": [
+        {
+          "name": "Check one IP",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/check/{{ip}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "check",
+                "{{ip}}"
+              ]
+            },
+            "description": "Threat-list result for one address."
+          },
+          "response": []
+        },
+        {
+          "name": "Check batch (array)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/check",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "check"
+              ]
+            },
+            "description": "IPs or /32, /128 entries.",
+            "body": {
+              "mode": "raw",
+              "raw": "[\"8.8.8.8\", \"1.1.1.1/32\"]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Check batch (object)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/check",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "check"
+              ]
+            },
+            "description": "Same, wrapped in 'ips'.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"ips\": [\"8.8.8.8\", \"2001:4860:4860::8888\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Info",
+      "item": [
+        {
+          "name": "IP2Location info",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/info/{{ip}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "info",
+                "{{ip}}"
+              ]
+            },
+            "description": "Location, ASN and proxy details."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Sync",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{api_update_token}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Sync all",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/sync/all",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "sync",
+                "all"
+              ]
+            },
+            "description": "Sync everything enabled. Sources without a key or token are skipped."
+          },
+          "response": []
+        },
+        {
+          "name": "Sync IP2Location (all three)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/sync/ip2location",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "sync",
+                "ip2location"
+              ]
+            },
+            "description": "Returns 400 if IP2LOCATION_TOKEN is not set on the server."
+          },
+          "response": []
+        },
+        {
+          "name": "Sync IP2Location location",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/sync/ip2location-location",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "sync",
+                "ip2location-location"
+              ]
+            },
+            "description": "DB11 only."
+          },
+          "response": []
+        },
+        {
+          "name": "Sync IP2Location proxy",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/sync/ip2location-proxy",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "sync",
+                "ip2location-proxy"
+              ]
+            },
+            "description": "PX12 only."
+          },
+          "response": []
+        },
+        {
+          "name": "Sync IP2Location ASN",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/sync/ip2location-asn",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "sync",
+                "ip2location-asn"
+              ]
+            },
+            "description": "ASN only."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
